@@ -1,0 +1,9 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "drewinglis.otel",
+	"version": "0.1.0",
+	"title": "OpenTelemetry metrics",
+	"description": "Exports the agents' token usage, cost, tool calls and runs as OpenTelemetry metrics, to Prometheus or a collector.",
+	"icon": "monitoring",
+	"requires": ["pi.harness"]
+}
