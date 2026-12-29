@@ -16,6 +16,9 @@ or to any OTLP collector. It has no dependencies, and sends nothing until you co
 Tokens and cost include compactions, failed attempts and prompt cache refreshes. Cost is the model catalog's list price,
 so with a subscription it is not what you pay. Prompts, answers, tool arguments, people and session names are never sent.
 
+Other plugins add their own, such as the pull requests watched by
+[pi-roam-pr-events](https://github.com/drewinglis/pi-roam-pr-events).
+
 ## Set it up
 
 1. Let Prometheus take OTLP: start it with `--web.enable-otlp-receiver`. The receiver has no authentication of its own.
@@ -51,6 +54,40 @@ sum by (model) (increase(pi_roam_cost_USD_total[1d]))
 sum by (model, kind) (rate(pi_roam_tokens_total[5m]))
 sum by (tool) (increase(pi_roam_tool_calls_total{outcome="error"}[1h]))
 ```
+
+## Add a gauge
+
+Depend on this repository at a commit:
+
+```json
+"dependencies": {
+  "pi-roam-otel": "https://codeload.github.com/drewinglis/pi-roam-otel/tar.gz/<commit>"
+}
+```
+
+Then contribute it from your `server.ts`, all of a plugin's gauges in one array:
+
+```ts
+import { Gauges } from "pi-roam-otel/contract.server";
+
+self.contribute(Gauges, [
+	{
+		name: "pi_roam.polls.open",
+		unit: "{poll}",
+		description: "Polls that take votes.",
+		read: async (ctx) => [{ attributes: {}, value: await openPolls(ctx) }],
+	},
+]);
+```
+
+- `read` runs at each export, and only while an endpoint is configured. It has 5 seconds, after which `ctx` aborts.
+- Give a 0 where that is the value: a series you leave out goes stale.
+- One that throws is left out of that export, and reported once until it works again.
+- Keep attributes low-cardinality: no sessions, people, paths or prompts.
+
+Don't name `drewinglis.otel` in your `plugin.json`'s `requires`: without this plugin, your gauge isn't read, and the rest
+of your plugin works. Where it was never installed, Pi Roam notes that nothing serves `drewinglis.otel.gauges`, which is
+harmless.
 
 ## How it works
 
