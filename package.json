@@ -1,10 +1,13 @@
 {
 	"name": "pi-roam-otel",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"private": true,
 	"license": "MIT",
 	"description": "Exports Pi Roam agents' token usage, cost, tool calls and runs as OpenTelemetry metrics.",
 	"type": "module",
+	"exports": {
+		"./contract.server": "./contract.server.ts"
+	},
 	"engines": {
 		"node": ">=26.15.1"
 	},

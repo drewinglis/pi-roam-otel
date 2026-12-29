@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { inspect } from "node:util";
 import {
 	BACKGROUND_CONTEXT as context,
 	idOf,
@@ -62,7 +63,7 @@ beforeEach(async () => {
 	const plugin = join(folder, "plugin");
 	for (const file of await readdir(ROOT))
 		if (file === "plugin.json" || file.endsWith(".ts")) await cp(join(ROOT, file), join(plugin, file));
-	t = await testServer({ plugins: [plugin, TEST_MODEL_PROVIDER] }, context);
+	t = await testServer({ plugins: [plugin, await gaugesPlugin(plugin), TEST_MODEL_PROVIDER] }, context);
 	owner = await machineOwner(t, context);
 	session = await t.host.root(async (ctx) => {
 		const things = await ctx.get(Things, {});
@@ -81,6 +82,38 @@ afterEach(async () => {
 	collector.close();
 	await rm(folder, { recursive: true, force: true });
 });
+
+/** Another plugin, which adds two gauges through the contract of the one at `otel`; `POLLS_BROKEN` breaks one. */
+async function gaugesPlugin(otel: string): Promise<string> {
+	const polls = join(folder, "polls");
+	const installed = join(polls, "node_modules/pi-roam-otel");
+	await cp(otel, installed, { recursive: true });
+	await cp(join(ROOT, "package.json"), join(installed, "package.json"));
+	const manifest = { name: "acme.polls", version: "0.1.0", title: "Polls", description: "Polls.", icon: "monitoring" };
+	await writeFile(join(polls, "plugin.json"), JSON.stringify(manifest));
+	const dependencies = { "pi-roam-otel": "0.2.0" };
+	await writeFile(join(polls, "package.json"), JSON.stringify({ name: "polls", type: "module", dependencies }));
+	await writeFile(
+		join(polls, "server.ts"),
+		`import { defineFacet } from "@earendil-works/pi-roam/v1";
+import { Gauges } from "pi-roam-otel/contract.server";
+
+export default defineFacet((_host, self) => {
+	const gauge = { unit: "{poll}", description: "Polls." };
+	const open = async () => [{ attributes: { state: "open" }, value: 0 }];
+	const votes = async () => {
+		if (process.env.POLLS_BROKEN) throw new Error("no votes");
+		return [{ attributes: {}, value: 3 }];
+	};
+	self.contribute(Gauges, [
+		{ ...gauge, name: "pi_roam.polls.open", read: open },
+		{ ...gauge, name: "pi_roam.polls.votes", read: votes },
+	]);
+});
+`,
+	);
+	return polls;
+}
 
 /** Writes the plugin's config file; the running server takes it up by itself. */
 async function configure(endpoint: string): Promise<void> {
@@ -109,9 +142,9 @@ async function say(text: string): Promise<void> {
 function values(): Record<string, number> {
 	const metrics = received.at(-1)?.body.resourceMetrics[0]?.scopeMetrics[0]?.metrics ?? [];
 	return Object.fromEntries(
-		metrics.flatMap(({ name, sum }) =>
-			sum.dataPoints.map(({ attributes, asDouble }) => [
-				`${name}{${attributes.map(({ value }) => value.stringValue).join(",")}}`,
+		metrics.flatMap((metric) =>
+			("sum" in metric ? metric.sum : metric.gauge).dataPoints.map(({ attributes, asDouble }) => [
+				`${metric.name}{${attributes.map(({ value }) => value.stringValue).join(",")}}`,
 				asDouble,
 			]),
 		),
@@ -160,6 +193,24 @@ it("counts a session's runs, tools and tokens, across its worker's restarts", as
 	assert.ok(settled[output]! > first[output]! && settled[output]! < 2 * first[output]!, JSON.stringify(settled));
 	assert.equal(settled["pi_roam.tool.calls{codemode,ok}"], 1);
 	assert.deepEqual(t.errors, []);
+});
+
+it("exports another plugin's gauges before any session ran, and one that breaks stops no other", async (test) => {
+	await configure(`http://127.0.0.1:${(collector.address() as AddressInfo).port}/v1/metrics`);
+	const open = { "pi_roam.polls.open{open}": 0 };
+	assert.deepEqual(await exported((now) => Object.keys(now).length > 0), { ...open, "pi_roam.polls.votes{}": 3 });
+	assert.deepEqual(t.errors, []);
+	const log = test.mock.method(console, "error", () => {});
+	process.env.POLLS_BROKEN = "1";
+	try {
+		assert.deepEqual(await exported((now) => Object.keys(now).length === 1), open);
+		const count = received.length;
+		while (received.length < count + 2) await sleep(50);
+		const reports = log.mock.calls.map((call) => inspect(call.arguments));
+		assert.equal(reports.filter((text) => text.includes("pi_roam.polls.votes can't be read")).length, 1);
+	} finally {
+		delete process.env.POLLS_BROKEN;
+	}
 });
 
 it("keeps its totals through an outage", async () => {

@@ -1,7 +1,8 @@
-// OTLP over HTTP as JSON, written by hand: five counters need no SDK, and the plugin then installs without npm. Totals are
+// OTLP over HTTP as JSON, written by hand: a few metrics need no SDK, and the plugin then installs without npm. Totals are
 // cumulative since `startedAt`, what Prometheus expects, so a failed export loses nothing: the next one carries it.
 
 import { readFile } from "node:fs/promises";
+import type { Gauge, GaugePoint } from "./contract.server.ts";
 import { type Attributes, METRICS, type MetricKey, type Sample } from "./metrics.ts";
 import type { Target } from "./settings.ts";
 
@@ -15,16 +16,20 @@ const attributesOf = (attributes: Attributes) =>
 /** Milliseconds since the epoch as OTLP's nanoseconds: a string, as they pass a double's integers. */
 const nanos = (ms: number) => `${Math.trunc(ms)}000000`;
 
+/** A gauge's description with the points it answered. */
+export type GaugeReading = Pick<Gauge, "name" | "unit" | "description"> & { readonly points: readonly GaugePoint[] };
+
 /** How long before its first value a new series' 0 is stamped. */
 const ZERO_BEFORE_MS = 1_000;
 
 /**
- * An `ExportMetricsServiceRequest` of `samples`, totals from `startedAt` to `now` (epoch milliseconds). A series
- * `isNew` says the target doesn't have yet gets a 0 just before its value: Prometheus' `increase()` counts from a
+ * An `ExportMetricsServiceRequest` of `gauges` and `samples`, totals from `startedAt` to `now` (epoch milliseconds). A
+ * series `isNew` says the target doesn't have yet gets a 0 just before its value: Prometheus' `increase()` counts from a
  * series' first sample, so without it the first run or failure would never show.
  */
 export function requestOf(
 	samples: readonly Sample[],
+	gauges: readonly GaugeReading[],
 	{
 		resource,
 		startedAt,
@@ -32,7 +37,7 @@ export function requestOf(
 		isNew,
 	}: { resource: Attributes; startedAt: number; now: number; isNew: (sample: Sample) => boolean },
 ) {
-	const metrics = (Object.keys(METRICS) as MetricKey[]).flatMap((key) => {
+	const sums = (Object.keys(METRICS) as MetricKey[]).flatMap((key) => {
 		const dataPoints = samples
 			.filter(({ metric }) => metric === key)
 			.flatMap((sample) => {
@@ -50,11 +55,25 @@ export function requestOf(
 			? []
 			: [{ ...METRICS[key], sum: { aggregationTemporality: 2, isMonotonic: true, dataPoints } }];
 	});
+	const read = gauges
+		.filter(({ points }) => points.length > 0)
+		.map(({ name, unit, description, points }) => ({
+			name,
+			unit,
+			description,
+			gauge: {
+				dataPoints: points.map(({ attributes, value }) => ({
+					attributes: attributesOf(attributes),
+					timeUnixNano: nanos(now),
+					asDouble: value,
+				})),
+			},
+		}));
 	return {
 		resourceMetrics: [
 			{
 				resource: { attributes: attributesOf(resource) },
-				scopeMetrics: [{ scope: { name: "drewinglis.otel" }, metrics }],
+				scopeMetrics: [{ scope: { name: "drewinglis.otel" }, metrics: [...sums, ...read] }],
 			},
 		],
 	};
